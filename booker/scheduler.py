@@ -5,7 +5,7 @@ import datetime as _dt
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
-from .book import BurstExecutor, SUCCESS_RESULTS
+from .book import RESULT_NOT_OPEN, BurstExecutor, SUCCESS_RESULTS
 from .client import AuthClient, ScheduleClient, ScheduleInstance
 from .config import Target
 from .discovery import ResolvedTarget, resolve_targets
@@ -13,7 +13,14 @@ from .state import AuthStatus, BookedHistory
 
 DEFAULT_DISCOVERY_CADENCE_S = 6 * 3600
 DEFAULT_HORIZON_DAYS = 14
-DEFAULT_BURST_LEAD_S = 30
+# The Book POST must never be sent before bookingOpensOn: the server
+# hard-rejects earlier attempts with 400 "Booking has not opened, yet."
+# Preparation (fresh login, verification) happens at the pre-verify window,
+# not by firing early. A small retry budget for NotOpen (below) absorbs
+# loop jitter / clock skew around the gate.
+DEFAULT_BURST_LEAD_S = 0
+DEFAULT_NOT_OPEN_RETRIES = 2
+DEFAULT_NOT_OPEN_DELAY_S = 1.0
 DEFAULT_PREVERIFY_WINDOW_S = 10 * 60
 
 STATUS_ELIGIBLE = "eligible"
@@ -216,10 +223,16 @@ class BurstFire:
         history: BookedHistory | None = None,
         *,
         dry_run: bool = False,
+        not_open_retries: int = DEFAULT_NOT_OPEN_RETRIES,
+        not_open_delay_s: float = DEFAULT_NOT_OPEN_DELAY_S,
+        sleep_fn=_default_sleep,
     ) -> None:
         self._executor_factory = executor_factory
         self._history = history
         self.dry_run = dry_run
+        self._not_open_retries = not_open_retries
+        self._not_open_delay_s = not_open_delay_s
+        self._sleep = sleep_fn
         self._executors: dict[str, BurstExecutor] = {}
 
     def _executor(self, account_name: str) -> BurstExecutor:
@@ -231,10 +244,30 @@ class BurstFire:
         self._executors.clear()
 
     async def __call__(self, account_name: str, burst: PlannedBurst) -> None:
-        executor = self._executor(account_name)
-        result = await asyncio.to_thread(
-            executor.book, burst.instance_id, burst.partition_date
-        )
+        try:
+            executor = self._executor(account_name)
+            result = await asyncio.to_thread(
+                executor.book, burst.instance_id, burst.partition_date
+            )
+            # Only NotOpen is retried: it means the attempt still landed
+            # before the server-side gate (loop jitter / clock skew), so a
+            # short bounded retry at/after the gate can still win the spot.
+            # Every other result is final, as before.
+            retries = 0
+            while result == RESULT_NOT_OPEN and retries < self._not_open_retries:
+                retries += 1
+                await self._sleep(self._not_open_delay_s)
+                result = await asyncio.to_thread(
+                    executor.book, burst.instance_id, burst.partition_date
+                )
+        except Exception as exc:
+            # A failed Book (network, re-login, ...) must surface as an
+            # outcome line, never crash the daemon loop mid-burst.
+            print(
+                f"burst: {account_name} {burst.instance_id} -> "
+                f"Error: {type(exc).__name__}: {exc}"
+            )
+            return
         if result in SUCCESS_RESULTS:
             if self.dry_run:
                 print(

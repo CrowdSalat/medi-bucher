@@ -116,7 +116,7 @@ Implementation plan in ralph-loop-sized tasks. Each task states **what** to buil
 ## v1 Implementation Notes — ✅ all confirmed/fixed
 
 - **classId is stable across weekly instances** (observed live: same id for the 2026-09-21 and 2026-09-28 Wirbelsäulengym). `Book` is disambiguated by `partitionDate`; `booked_history` keys (account::partition_date::class_id) stay unique. T8's "classId unchanged" check is weaker than originally assumed.
-- Burst fires at `trigger_at − lead_s` (default 30s) — `DEFAULT_BURST_LEAD_S = 30`.
+- Burst fires **at** `bookingOpensOn`, never before (`DEFAULT_BURST_LEAD_S = 0`): the server hard-rejects earlier POSTs with `400 "Booking has not opened, yet."` — firing 30s early (the original default) made every burst fail with `NotOpen`. `BurstFire` retries only `NotOpen`, bounded (2 retries, 1s apart), to absorb loop jitter/clock skew at the gate; all other results stay single-shot. Preparation (fresh login) happens at the −10min pre-verify window.
 - **`startDate` from the API is naive (no offset).** Deviaties: fixed in commit `567b329` — naive `startDate` is now interpreted as target-tz-local (`_attach_or_convert` in `discovery.py`), mirroring `scheduler._applies_tz`. This was the root cause of `0 burst(s) scheduled` in the UTC-tz container.
 
 ## v1 Definition of Done — ✅ met

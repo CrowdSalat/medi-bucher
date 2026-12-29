@@ -308,7 +308,7 @@ class VerifyTests(unittest.TestCase):
 
 
 class DaemonTests(unittest.TestCase):
-    def test_run_daemon_wakes_and_fires_at_lead(self):
+    def test_run_daemon_fires_at_opens_not_before(self):
         opens = dt.datetime(2026, 9, 19, 21, 0, tzinfo=UTC)
         start = dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC)
         clock = FakeClock(dt.datetime(2026, 9, 19, 20, 0, tzinfo=UTC))
@@ -316,7 +316,7 @@ class DaemonTests(unittest.TestCase):
         fired = []
 
         async def on_burst(account_name, burst):
-            fired.append((account_name, burst.instance_id, burst.trigger_at))
+            fired.append((account_name, burst.instance_id, burst.trigger_at, clock.now()))
 
         scheduler = Scheduler(
             facility_id="f",
@@ -328,7 +328,6 @@ class DaemonTests(unittest.TestCase):
             sleep_fn=clock.sleep,
             on_burst=on_burst,
             discovery_cadence_s=6 * 3600,
-            burst_lead_s=30,
             preverify_window_s=600,
         )
 
@@ -350,11 +349,15 @@ class DaemonTests(unittest.TestCase):
         asyncio.run(run())
         scheduler.close()
         self.assertEqual(len(fired), 1)
-        account, class_id, trigger = fired[0]
+        account, class_id, trigger, fired_at = fired[0]
         self.assertEqual(account, "a")
         self.assertEqual(class_id, "id-future")
         self.assertEqual(trigger, opens)
-        self.assertEqual(clock.now(), opens - dt.timedelta(seconds=30))
+        # The Book POST must not fire before bookingOpensOn (the server
+        # hard-rejects early attempts); with the default lead of 0 the
+        # burst fires exactly at the gate.
+        self.assertEqual(fired_at, opens)
+        self.assertEqual(clock.now(), opens)
 
 
 class AuthStateTests(unittest.TestCase):

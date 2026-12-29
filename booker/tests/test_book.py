@@ -54,8 +54,14 @@ class _StubExecutor:
     def __init__(self, result):
         self.result = result
         self.user_id = "u-1"
+        self.calls = 0
 
     def book(self, class_id, partition_date, **kwargs):
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        if isinstance(self.result, list):
+            return self.result.pop(0)
         return self.result
 
 
@@ -269,6 +275,62 @@ class FireGlueTests(unittest.TestCase):
         asyncio.run(fire("jan", self._burst()))
         self.assertFalse(history.has("jan", 20260921, "c-1"))
         self.assertFalse(os.path.exists(self.path))
+
+    def test_not_open_retried_then_booked_records(self):
+        history = BookedHistory(self.path)
+        stub = _StubExecutor([RESULT_NOT_OPEN, RESULT_BOOKED])
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        fire = BurstFire(
+            lambda name: stub, history=history, dry_run=False, sleep_fn=fake_sleep
+        )
+        asyncio.run(fire("jan", self._burst()))
+        self.assertTrue(history.has("jan", 20260921, "c-1"))
+        self.assertEqual(stub.calls, 2)
+        self.assertEqual(sleeps, [1.0])
+
+    def test_not_open_retries_exhausted_no_record(self):
+        history = BookedHistory(self.path)
+        stub = _StubExecutor([RESULT_NOT_OPEN] * 3)
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        fire = BurstFire(
+            lambda name: stub, history=history, dry_run=False, sleep_fn=fake_sleep
+        )
+        asyncio.run(fire("jan", self._burst()))
+        self.assertFalse(history.has("jan", 20260921, "c-1"))
+        self.assertEqual(stub.calls, 3)
+        self.assertEqual(sleeps, [1.0, 1.0])
+
+    def test_other_failure_not_retried(self):
+        history = BookedHistory(self.path)
+        stub = _StubExecutor(["PlaceNotAvailable", RESULT_BOOKED])
+
+        async def fake_sleep(seconds):
+            raise AssertionError("non-NotOpen results must not sleep/retry")
+
+        fire = BurstFire(
+            lambda name: stub, history=history, dry_run=False, sleep_fn=fake_sleep
+        )
+        asyncio.run(fire("jan", self._burst()))
+        self.assertFalse(history.has("jan", 20260921, "c-1"))
+        self.assertEqual(stub.calls, 1)
+
+    def test_executor_exception_is_outcome_not_crash(self):
+        history = BookedHistory(self.path)
+        stub = _StubExecutor(RuntimeError("boom"))
+        fire = BurstFire(lambda name: stub, history=history, dry_run=False)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            asyncio.run(fire("jan", self._burst()))
+        self.assertFalse(history.has("jan", 20260921, "c-1"))
+        self.assertIn("burst: jan c-1 -> Error: RuntimeError: boom", buf.getvalue())
 
 
 if __name__ == "__main__":
