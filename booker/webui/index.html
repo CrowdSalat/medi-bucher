@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b5e56">
+  <meta name="description" content="medi-bucher – Mediterana-Kurse vormerken und automatisch buchen lassen.">
+  <title>medi-bucher – Kurse vormerken &amp; buchen</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M8 26c8-8 16-8 24 0s16 8 24 0' stroke='white' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Cpath d='M8 42c8-8 16-8 24 0s16 8 24 0' stroke='%2399f6e4' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <a class="skip-link" href="#kurse">Direkt zu den Kursen springen</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <div class="header-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="34" height="34" focusable="false"><rect width="64" height="64" rx="14" fill="rgba(255,255,255,.18)"/><path d="M8 26c8-8 16-8 24 0s16 8 24 0" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/><path d="M8 42c8-8 16-8 24 0s16 8 24 0" stroke="#99f6e4" stroke-width="6" fill="none" stroke-linecap="round"/></svg>
+          </span>
+          <div class="brand-text">
+            <p class="app-name">medi&#8209;bucher <span id="demoBadge" class="demo-badge" hidden>Demo-Daten</span></p>
+            <p class="app-sub">Kurse im Mediterana vormerken – wir buchen automatisch</p>
+          </div>
+        </div>
+        <div class="account-box">
+          <label class="account-label" for="accountSelect" id="accountLabel">Konto</label>
+          <select id="accountSelect" class="account-select" aria-labelledby="accountLabel" hidden></select>
+          <span id="accountChip" class="account-chip">Johanna</span>
+        </div>
+      </div>
+
+      <div class="header-status">
+        <p id="statusPill" class="status-pill status-pill--unknown" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="statusPillText">Wird geladen …</span>
+        </p>
+        <p id="statusDetail" class="status-detail">Einen Moment, wir schauen für dich nach …</p>
+      </div>
+    </div>
+  </header>
+
+  <div id="demoBanner" class="demo-banner" hidden>
+    <div class="wrap demo-banner-inner">
+      <p id="demoBannerText" role="alert">Demo-Daten werden angezeigt.</p>
+      <button type="button" id="retryRealBtn" class="btn btn--small btn--light">Erneut versuchen</button>
+    </div>
+  </div>
+
+  <main class="wrap main">
+    <p class="intro">Finde deinen Kurs und tippe auf <strong>„Vormerken“</strong> – sobald die Buchung öffnet, buchen wir automatisch für dich.</p>
+
+    <section class="bookings" aria-labelledby="bookingsHeading">
+      <h2 id="bookingsHeading" class="section-heading">Meine Buchungen &amp; Vormerkungen</h2>
+      <ol id="bookingsList" class="bookings-list"></ol>
+      <p id="bookingsEmpty" class="bookings-empty" hidden>
+        Noch keine Buchungen oder Vormerkungen. Wähle unten einen Kurs aus und tippe auf „Vormerken“.
+      </p>
+      <div id="bookingsLoading" class="bookings-loading" aria-hidden="true">
+        <div class="skeleton skeleton--line"></div>
+        <div class="skeleton skeleton--line short"></div>
+      </div>
+    </section>
+
+    <div class="filter-bar" role="search">
+      <div class="filter-row filter-row--search">
+        <div class="search-box">
+          <label class="sr-only" for="searchInput">Kurs, Trainer oder Raum suchen</label>
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input type="search" id="searchInput" class="search-input" placeholder="Kurs, Trainer oder Raum suchen …" autocomplete="off" enterkeyhint="search">
+          <button type="button" id="clearSearchBtn" class="clear-search" aria-label="Suche löschen" hidden>×</button>
+        </div>
+        <label class="free-toggle">
+          <input type="checkbox" id="freeOnlyToggle">
+          <span class="free-toggle-track" aria-hidden="true"><span class="free-toggle-thumb"></span></span>
+          <span>Nur freie Plätze</span>
+        </label>
+      </div>
+      <div class="filter-row filter-row--chips">
+        <div class="trainer-picker">
+          <label class="chip-label" for="trainerSelect">Trainer:in</label>
+          <select id="trainerSelect" class="trainer-select">
+            <option value="">Alle Trainer:innen</option>
+          </select>
+        </div>
+        <div class="day-chips" role="group" aria-label="Wochentag auswählen" id="dayChips">
+          <button type="button" class="chip chip--day is-active" data-day="" aria-pressed="true">Alle Tage</button>
+          <button type="button" class="chip chip--day" data-day="1" aria-pressed="false">Mo</button>
+          <button type="button" class="chip chip--day" data-day="2" aria-pressed="false">Di</button>
+          <button type="button" class="chip chip--day" data-day="3" aria-pressed="false">Mi</button>
+          <button type="button" class="chip chip--day" data-day="4" aria-pressed="false">Do</button>
+          <button type="button" class="chip chip--day" data-day="5" aria-pressed="false">Fr</button>
+          <button type="button" class="chip chip--day" data-day="6" aria-pressed="false">Sa</button>
+          <button type="button" class="chip chip--day" data-day="7" aria-pressed="false">So</button>
+        </div>
+      </div>
+    </div>
+
+    <section aria-labelledby="kurseHeading" id="kurse" class="courses-section">
+      <div class="courses-head">
+        <h2 id="kurseHeading" class="section-heading">Kurse</h2>
+        <p id="resultCount" class="result-count" aria-live="polite"></p>
+      </div>
+
+      <div id="courseSkeletons" class="course-grid" aria-hidden="true">
+        <div class="course-card skeleton-card"><div class="skeleton skeleton--title"></div><div class="skeleton skeleton--line"></div><div class="skeleton skeleton--line short"></div><div class="skeleton skeleton--button"></div></div>
+        <div class="course-card skeleton-card"><div class="skeleton skeleton--title"></div><div class="skeleton skeleton--line"></div><div class="skeleton skeleton--line short"></div><div class="skeleton skeleton--button"></div></div>
+        <div class="course-card skeleton-card"><div class="skeleton skeleton--title"></div><div class="skeleton skeleton--line"></div><div class="skeleton skeleton--line short"></div><div class="skeleton skeleton--button"></div></div>
+        <div class="course-card skeleton-card"><div class="skeleton skeleton--title"></div><div class="skeleton skeleton--line"></div><div class="skeleton skeleton--line short"></div><div class="skeleton skeleton--button"></div></div>
+      </div>
+
+      <div id="courseList"></div>
+
+      <div id="coursesEmpty" class="empty-state" hidden>
+        <p class="empty-icon" aria-hidden="true">⌕</p>
+        <h3>Keine Kurse gefunden</h3>
+        <p>Das kann an den Filtern liegen. Tippe auf „Filter zurücksetzen“ oder suche nach einem anderen Kurs.</p>
+        <button type="button" id="resetFiltersBtn" class="btn btn--secondary">Filter zurücksetzen</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>medi-bucher · Automatische Buchung für das Mediterana. Vormerkungen werden gelöscht, wenn du sie entfernst.</p>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <noscript>
+    <p class="wrap" style="padding:1rem">Bitte aktiviere JavaScript, damit die Kursliste geladen werden kann.</p>
+  </noscript>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
