@@ -6,8 +6,8 @@ import unittest
 from zoneinfo import ZoneInfo
 
 from booker.client import BookingInfo, ScheduleInstance
-from booker.config import Target
-from booker.discovery import resolve_targets
+from booker.discovery import Target, resolve_targets
+from booker.reservations import Reservation
 from booker.scheduler import (
     STATUS_ELIGIBLE,
     STATUS_SKIP_ALREADY_BOOKED,
@@ -22,6 +22,7 @@ from booker.scheduler import (
     format_verify_line,
     verify_burst,
     verify_bursts,
+    verify_oneoff_burst,
 )
 from booker.state import AuthStatus, BookedHistory
 
@@ -101,17 +102,33 @@ def wsg_target(priority: int = 1) -> Target:
     return Target(name="WSG", day=1, time="09:00", priority=priority)
 
 
+def series_reservation(priority: int = 1, account: str = "a", **overrides) -> Reservation:
+    kwargs = dict(
+        kind="series", account=account, name="WSG", weekday=1, time="09:00",
+        priority=priority, event_type_id="evt-1",
+    )
+    kwargs.update(overrides)
+    return Reservation(**kwargs)
+
+
+def oneoff_reservation(account: str = "a", **overrides) -> Reservation:
+    kwargs = dict(
+        kind="one_off", account=account, name="WSG", event_type_id="evt-1",
+        instance_id="id-future", partition_date=20260921,
+        start_at="2026-09-21T09:00:00+00:00", opens_at=FUTURE_OPENS.isoformat(),
+    )
+    kwargs.update(overrides)
+    return Reservation(**kwargs)
+
+
 class PlanTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scheduler = Scheduler(
             facility_id="f",
-            account_targets={"a": [wsg_target()]},
+            account_names=["a"],
             account_tz={"a": "UTC"},
             now_fn=lambda: NOW,
         )
-
-    def _resolved(self, targets, instances):
-        return resolve_targets(instances, targets, UTC)
 
     def test_plan_keeps_only_future_opens_and_sorts(self):
         inst_future = make_instance(
@@ -122,7 +139,7 @@ class PlanTests(unittest.TestCase):
             "id-past", "WSG",
             dt.datetime(2026, 9, 28, 9, 0, tzinfo=UTC), 20260928, PAST_OPENS,
         )
-        plan = self.scheduler.plan({"a": self._resolved([wsg_target()], [inst_future, inst_past])})
+        plan = self.scheduler.plan([series_reservation()], [inst_future, inst_past])
         self.assertEqual(len(plan), 1)
         self.assertEqual(plan[0].instance_id, "id-future")
         self.assertEqual(plan[0].trigger_at, FUTURE_OPENS)
@@ -132,9 +149,7 @@ class PlanTests(unittest.TestCase):
             "id-later", "WSG",
             dt.datetime(2026, 9, 28, 9, 0, tzinfo=UTC), 20260928, later_opens,
         )
-        plan = self.scheduler.plan(
-            {"a": self._resolved([wsg_target()], [inst_future, inst_later])}
-        )
+        plan = self.scheduler.plan([series_reservation()], [inst_future, inst_later])
         self.assertEqual([b.trigger_at for b in plan], [FUTURE_OPENS, later_opens])
 
     def test_plan_dedupes_same_instance_keeping_higher_priority(self):
@@ -142,8 +157,8 @@ class PlanTests(unittest.TestCase):
             "id-future", "WSG",
             dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC), 20260921, FUTURE_OPENS,
         )
-        targets = [wsg_target(priority=2), wsg_target(priority=1)]
-        plan = self.scheduler.plan({"a": self._resolved(targets, [inst_future])})
+        reservations = [series_reservation(priority=2), series_reservation(priority=1)]
+        plan = self.scheduler.plan(reservations, [inst_future])
         self.assertEqual(len(plan), 1)
         self.assertEqual(plan[0].target.priority, 1)
         self.assertEqual(plan[0].instance_id, "id-future")
@@ -151,7 +166,7 @@ class PlanTests(unittest.TestCase):
     def test_plan_empty_when_all_triggers_past(self):
         sched = Scheduler(
             facility_id="f",
-            account_targets={"a": [wsg_target()]},
+            account_names=["a"],
             account_tz={"a": "UTC"},
             now_fn=lambda: NOW,
         )
@@ -159,28 +174,61 @@ class PlanTests(unittest.TestCase):
             "id-past", "WSG",
             dt.datetime(2026, 9, 28, 9, 0, tzinfo=UTC), 20260928, PAST_OPENS,
         )
-        self.assertEqual(sched.plan({"a": self._resolved([wsg_target()], [inst_past])}), [])
+        self.assertEqual(sched.plan([series_reservation()], [inst_past]), [])
 
     def test_plan_skips_missing_booking_opens(self):
         inst_no_opens = make_instance(
             "id-noopens", "WSG",
             dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC), 20260921, None,
         )
-        self.assertEqual(self.scheduler.plan({"a": self._resolved([wsg_target()], [inst_no_opens])}), [])
+        self.assertEqual(self.scheduler.plan([series_reservation()], [inst_no_opens]), [])
 
     def test_resolve_matches_naive_start_date_in_account_tz(self):
-        berlin = ZoneInfo("Europe/Berlin")
-        target = Target(name="WSG", day=1, time="19:00")
+        sched = Scheduler(
+            facility_id="f",
+            account_names=["a"],
+            account_tz={"a": "Europe/Berlin"},
+            now_fn=lambda: NOW,
+        )
         inst = make_instance(
             "id-19", "WSG",
             dt.datetime(2026, 9, 21, 19, 0),  # naive, facility-local wall time
             20260921, FUTURE_OPENS,
         )
-        plan = self.scheduler.plan(
-            {"a": resolve_targets([inst], [target], berlin)}
-        )
+        plan = sched.plan([series_reservation(time="19:00")], [inst])
         self.assertEqual(len(plan), 1)
         self.assertEqual(plan[0].instance_id, "id-19")
+
+    def test_plan_oneoff_matches_reserved_instance(self):
+        other = make_instance(
+            "id-other", "WSG",
+            dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC), 20260921, FUTURE_OPENS,
+        )
+        reserved = make_instance(
+            "id-future", "WSG",
+            dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC), 20260921, FUTURE_OPENS,
+        )
+        res = oneoff_reservation()
+        res.id = "r-1"
+        plan = self.scheduler.plan([res], [other, reserved])
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0].instance_id, "id-future")
+        self.assertEqual(plan[0].kind, "one_off")
+        self.assertEqual(plan[0].reservation_id, "r-1")
+
+    def test_plan_oneoff_wrong_instance_no_burst(self):
+        other = make_instance(
+            "id-other", "WSG",
+            dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC), 20260921, FUTURE_OPENS,
+        )
+        self.assertEqual(self.scheduler.plan([oneoff_reservation()], [other]), [])
+
+    def test_plan_oneoff_past_opens_skipped(self):
+        past = make_instance(
+            "id-future", "WSG",
+            dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC), 20260921, PAST_OPENS,
+        )
+        self.assertEqual(self.scheduler.plan([oneoff_reservation()], [past]), [])
 
 
 class VerifyTests(unittest.TestCase):
@@ -307,6 +355,81 @@ class VerifyTests(unittest.TestCase):
         )
 
 
+class OneOffVerifyTests(unittest.TestCase):
+    def _burst(self, res=None):
+        res = res or oneoff_reservation()
+        res.id = "r-1"
+        return PlannedBurst(
+            account_name="a",
+            target=wsg_target(),
+            instance_id=res.instance_id,
+            partition_date=res.partition_date,
+            trigger_at=FUTURE_OPENS,
+            fire_toward=dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC),
+            reservation_id=res.id,
+            kind="one_off",
+            reservation=res,
+        )
+
+    def _inst(self, **overrides):
+        kwargs = dict(
+            class_id="id-future",
+            name="WSG",
+            start=dt.datetime(2026, 9, 21, 9, 0, tzinfo=UTC),
+            partition=20260921,
+            opens=FUTURE_OPENS,
+        )
+        kwargs.update(overrides)
+        return make_instance(
+            kwargs["class_id"], kwargs["name"], kwargs["start"],
+            kwargs["partition"], kwargs["opens"],
+            is_participant=kwargs.get("is_participant", False),
+            status=kwargs.get("status", "CanBook"),
+        )
+
+    def test_eligible(self):
+        burst = self._burst()
+        verify_oneoff_burst(burst, [self._inst()], UTC)
+        self.assertEqual(burst.status, STATUS_ELIGIBLE)
+
+    def test_instance_gone(self):
+        burst = self._burst()
+        verify_oneoff_burst(burst, [], UTC)
+        self.assertEqual(burst.status, STATUS_SKIP_INSTANCE_GONE)
+
+    def test_identity_changed_not_followed(self):
+        burst = self._burst()
+        verify_oneoff_burst(burst, [self._inst(class_id="replaced")], UTC)
+        self.assertEqual(burst.status, STATUS_SKIP_SCHEDULE_CHANGE)
+        self.assertIn("not following", burst.reason)
+
+    def test_opens_shifted(self):
+        burst = self._burst()
+        shifted = dt.datetime(2026, 9, 19, 20, 0, tzinfo=UTC)
+        verify_oneoff_burst(burst, [self._inst(opens=shifted)], UTC)
+        self.assertEqual(burst.status, STATUS_SKIP_OPENS_SHIFTED)
+
+    def test_time_moved_not_followed(self):
+        burst = self._burst()
+        moved = self._inst(start=dt.datetime(2026, 9, 21, 10, 0, tzinfo=UTC))
+        verify_oneoff_burst(burst, [moved], UTC)
+        self.assertEqual(burst.status, STATUS_SKIP_SCHEDULE_CHANGE)
+        self.assertIn("schedule change", burst.reason)
+
+    def test_already_booked(self):
+        burst = self._burst()
+        verify_oneoff_burst(burst, [self._inst(is_participant=True)], UTC)
+        self.assertEqual(burst.status, STATUS_SKIP_ALREADY_BOOKED)
+
+    def test_history_blocks(self):
+        burst = self._burst()
+        with tempfile.TemporaryDirectory() as tmp:
+            history = BookedHistory(os.path.join(tmp, "booked_history.json"))
+            history.add("a", 20260921, "id-future")
+            verify_oneoff_burst(burst, [self._inst()], UTC, history=history)
+        self.assertEqual(burst.status, STATUS_SKIP_HISTORY)
+
+
 class DaemonTests(unittest.TestCase):
     def test_run_daemon_fires_at_opens_not_before(self):
         opens = dt.datetime(2026, 9, 19, 21, 0, tzinfo=UTC)
@@ -320,8 +443,9 @@ class DaemonTests(unittest.TestCase):
 
         scheduler = Scheduler(
             facility_id="f",
-            account_targets={"a": [wsg_target()]},
+            account_names=["a"],
             account_tz={"a": "UTC"},
+            reservation_source=lambda: [series_reservation()],
             schedule_client_factory=lambda: FakeSchedule([inst]),
             auth_client_factory=lambda name: FakeAuth(name),
             now_fn=clock.now,
@@ -364,8 +488,9 @@ class AuthStateTests(unittest.TestCase):
     def _scheduler(self, auth_factory, clock=None):
         return Scheduler(
             facility_id="f",
-            account_targets={"a": [wsg_target()]},
+            account_names=["a"],
             account_tz={"a": "UTC"},
+            reservation_source=lambda: [series_reservation()],
             auth_client_factory=auth_factory,
             now_fn=clock.now if clock else lambda: NOW,
         )
@@ -451,8 +576,9 @@ class AuthStateTests(unittest.TestCase):
 
         sched = Scheduler(
             facility_id="f",
-            account_targets={"a": [wsg_target()]},
+            account_names=["a"],
             account_tz={"a": "UTC"},
+            reservation_source=lambda: [series_reservation()],
             schedule_client_factory=lambda: FakeSchedule([inst]),
             auth_client_factory=CountingAuth,
             now_fn=clock.now,
@@ -491,8 +617,9 @@ class AuthStateTests(unittest.TestCase):
             status = AuthStatus(os.path.join(tmp, "auth_status.json"))
             scheduler = Scheduler(
                 facility_id="f",
-                account_targets={"a": [wsg_target()]},
+                account_names=["a"],
                 account_tz={"a": "UTC"},
+                reservation_source=lambda: [series_reservation()],
                 schedule_client_factory=lambda: FakeSchedule([inst]),
                 auth_client_factory=lambda name: FailingAuth(name),
                 now_fn=clock.now,

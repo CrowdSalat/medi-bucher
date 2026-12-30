@@ -4,7 +4,21 @@ from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
 from .client import ScheduleInstance
-from .config import Target
+
+
+@dataclass
+class Target:
+    """A recurring series slot to resolve against the schedule.
+
+    Ephemeral: built by the scheduler from a series reservation snapshot.
+    (Config-file targets were removed in the reservations migration.)
+    """
+
+    name: str
+    day: int
+    time: str
+    priority: int = 1
+    event_type_id: str | None = None
 
 
 @dataclass

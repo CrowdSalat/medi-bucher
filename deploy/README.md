@@ -6,8 +6,10 @@ single long-lived pod, with durable booking state. The manifests here are consum
 `app-medi-bucher` — the namespace is created by Argo CD (`CreateNamespace=true`), which is why
 there is no `namespace.yaml` here.
 
-**Everything sensitive lives in Infisical**: the full `config.yaml` — accounts, targets, and
-credentials — is a single secret. Nothing sensitive is in this repo.
+**Everything sensitive lives in Infisical**: the full `config.yaml` — accounts and
+credentials — is a single secret. Nothing sensitive is in this repo. Bookings (one-off
+reservations and recurring series) are managed in the web UI and persisted in
+`reservations.json` on the PVC — not in this file.
 
 ## What you get
 
@@ -38,13 +40,13 @@ oc -n app-medi-bucher logs deploy/medi-bucher
 
 ## The config lives in Infisical (never in git)
 
-The daemon's config — accounts, targets, and credentials — is stored as a **single Infisical
+The daemon's config — accounts and credentials — is stored as a **single Infisical
 secret** and synced to the `medi-bucher-config` Secret by `externalsecret.yaml`
 (ExternalSecrets Operator → ClusterSecretStore `infisical` → `eu.infisical.com`, project `ocp`,
 environment `prod`). It is mounted read-only at `/etc/booker/config.yaml` and read by the app
 via `username`/`password` inline per account.
 
-**To create/update it (e.g. first time, or changing targets):**
+**To create/update it (e.g. first time, or changing credentials):**
 1. In Infisical (eu.infisical.com), add/update the secret **`MEDI_CONFIG`** with the full
    `config.yaml` text — see [config.example.yaml](../config.example.yaml) for the schema, with
    `username` and `password` filled in for each account.
@@ -53,7 +55,7 @@ via `username`/`password` inline per account.
    ```bash
    oc -n app-medi-bucher rollout restart deploy/medi-bucher
    ```
-3. Check the log shows the account as `available` and the targets listed:
+3. Check the log shows the account as `available`:
    ```bash
    oc -n app-medi-bucher logs deploy/medi-bucher
    ```
@@ -148,5 +150,6 @@ oc -n app-medi-bucher rollout status deploy/medi-bucher
 - Pod spec only sets `runAsNonRoot: true`; the rest (`allowPrivilegeEscalation: false`,
   required capability drops, `seccompProfile: RuntimeDefault`) is provided by the SCC.
 - No privileged containers, no host mounts, no hostNetwork.
-- Credentials and targets never appear in git — only the (public) Infisical secret `MEDI_CONFIG`
-  and the synced K8s Secret hold them.
+- Credentials never appear in git — only the (public) Infisical secret `MEDI_CONFIG`
+  and the synced K8s Secret hold them. Armed bookings live in `reservations.json`
+  on the PVC (`/app`), never in git.

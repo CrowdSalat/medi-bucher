@@ -19,7 +19,8 @@ from booker.book import (
     BurstExecutor,
 )
 from booker.client import AuthClient
-from booker.config import Target
+from booker.discovery import Target
+from booker.reservations import Reservation, ReservationStore
 from booker.scheduler import BurstFire, PlannedBurst
 from booker.state import BookedHistory
 
@@ -331,6 +332,68 @@ class FireGlueTests(unittest.TestCase):
             asyncio.run(fire("jan", self._burst()))
         self.assertFalse(history.has("jan", 20260921, "c-1"))
         self.assertIn("burst: jan c-1 -> Error: RuntimeError: boom", buf.getvalue())
+
+    def _store(self):
+        return ReservationStore(os.path.join(self._tmp.name, "reservations.json"))
+
+    def _burst_for(self, res):
+        burst = self._burst()
+        burst.reservation_id = res.id
+        burst.kind = res.kind
+        burst.reservation = res
+        return burst
+
+    def test_oneoff_success_updates_store_booked(self):
+        history = BookedHistory(self.path)
+        store = self._store()
+        res = store.add(
+            Reservation(
+                kind="one_off", account="jan", event_type_id="evt-1",
+                instance_id="c-1", partition_date=20260921, name="WSG",
+            )
+        )
+        fire = BurstFire(
+            lambda name: _StubExecutor(RESULT_BOOKED),
+            history=history, dry_run=False, reservation_store=store,
+        )
+        asyncio.run(fire("jan", self._burst_for(res)))
+        self.assertEqual(store.get(res.id).status, "booked")
+
+    def test_series_success_records_occurrence_stays_armed(self):
+        history = BookedHistory(self.path)
+        store = self._store()
+        res = store.add(
+            Reservation(
+                kind="series", account="jan", event_type_id="evt-1",
+                name="WSG", weekday=1, time="09:00",
+            )
+        )
+        fire = BurstFire(
+            lambda name: _StubExecutor(RESULT_BOOKED),
+            history=history, dry_run=False, reservation_store=store,
+        )
+        asyncio.run(fire("jan", self._burst_for(res)))
+        stored = store.get(res.id)
+        self.assertEqual(stored.status, "armed")
+        self.assertEqual(len(stored.occurrences), 1)
+        self.assertEqual(stored.occurrences[0]["status"], "booked")
+        self.assertEqual(stored.occurrences[0]["partition_date"], 20260921)
+
+    def test_dry_run_does_not_record_store_outcome(self):
+        history = BookedHistory(self.path)
+        store = self._store()
+        res = store.add(
+            Reservation(
+                kind="one_off", account="jan", event_type_id="evt-1",
+                instance_id="c-1", partition_date=20260921, name="WSG",
+            )
+        )
+        fire = BurstFire(
+            lambda name: _StubExecutor(RESULT_BOOKED),
+            history=history, dry_run=True, reservation_store=store,
+        )
+        asyncio.run(fire("jan", self._burst_for(res)))
+        self.assertEqual(store.get(res.id).status, "armed")
 
 
 if __name__ == "__main__":

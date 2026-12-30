@@ -1,6 +1,8 @@
 secrets/
 config.yaml
 booked_history.json
+auth_status.json
+reservations.json
 *.log
 *.pyc
 __pycache__/

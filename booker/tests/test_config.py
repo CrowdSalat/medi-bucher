@@ -12,9 +12,6 @@ class ParseConfigTests(unittest.TestCase):
         account = {
             "name": "johanna",
             "timezone": "Europe/Berlin",
-            "targets": [
-                {"name": "Body Pump", "day": 1, "time": "19:00", "event_type_id": "evt-1"},
-            ],
         }
         if username is not None:
             account["username"] = username
@@ -45,7 +42,6 @@ class ParseConfigTests(unittest.TestCase):
         self.assertIsNone(acct.skip_reason)
         self.assertEqual(acct.credentials.username, "a@b.c")
         self.assertEqual(acct.credentials.password, "pw1")
-        self.assertEqual(acct.targets[0].name, "Body Pump")
 
     def test_env_fallback_when_inline_absent(self):
         raw = self._config()
@@ -73,11 +69,17 @@ class ParseConfigTests(unittest.TestCase):
         self.assertEqual(acct.skip_reason, "missing credentials")
         self.assertIsNone(acct.credentials)
 
-    def test_duplicate_targets_rejected(self):
+    def test_legacy_targets_key_ignored(self):
+        # Hard migration: bookings live in reservations.json now. A stale
+        # "targets" block in yaml (even an invalid/duplicate one) must not
+        # break parsing — it is simply ignored.
         raw = self._config(username="u", password="p")
-        raw["accounts"][0]["targets"].append({"name": "Body Pump", "day": 1, "time": "19:00"})
-        with self.assertRaises(ConfigError):
-            parse_config(raw)
+        raw["accounts"][0]["targets"] = [
+            {"name": "Body Pump", "day": 99, "time": "99:99"},
+            {"name": "Body Pump", "day": 99, "time": "99:99"},
+        ]
+        cfg = parse_config(raw)
+        self.assertTrue(cfg.accounts[0].available)
 
     def test_facility_hardcoded_not_in_config(self):
         raw = self._config(username="u", password="p")

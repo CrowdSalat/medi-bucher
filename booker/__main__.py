@@ -16,6 +16,7 @@ from .scheduler import (
     Scheduler,
     format_burst_line,
 )
+from .reservations import ReservationStore, ReservationStoreError
 from .state import AuthStatus, BookedHistory
 
 
@@ -59,11 +60,6 @@ def print_summary(cfg) -> None:
             f"account: {account.name} timezone={account.timezone} "
             f"{status}"
         )
-        for target in account.targets:
-            print(
-                f"  target: {target.name} day={target.day} "
-                f"time={target.time} priority={target.priority}"
-            )
 
 
 def _today_int_for(accounts) -> int:
@@ -71,24 +67,29 @@ def _today_int_for(accounts) -> int:
     return int(datetime.datetime.now(ZoneInfo(tz)).strftime("%Y%m%d"))
 
 
-def build_scheduler(cfg, accounts, *, dry_run: bool = False) -> Scheduler:
-    account_targets = {}
+def build_scheduler(
+    cfg, accounts, *, dry_run: bool = False, reservations_path: str = "reservations.json"
+) -> Scheduler:
     account_tz = {}
     account_credentials = {}
     for account in accounts:
-        account_targets[account.name] = account.targets
         account_tz[account.name] = account.timezone
         if account.credentials is not None:
             account_credentials[account.name] = account.credentials
+    store = ReservationStore(reservations_path)
     scheduler = Scheduler(
         facility_id=cfg.facility.id,
-        account_targets=account_targets,
+        account_names=[a.name for a in accounts],
         account_tz=account_tz,
+        reservation_source=lambda: store.list(status="armed"),
+        reservation_store=store,
         schedule_client_factory=ScheduleClient,
         auth_client_factory=lambda name: AuthClient(
             name, credentials=account_credentials.get(name)
         ),
     )
+    # Dry-run must never persist reservation outcomes (shared PVC file).
+    scheduler.record_outcomes = not dry_run
     history = BookedHistory()
     history.prune(_today_int_for(accounts))
     if not dry_run:
@@ -99,6 +100,7 @@ def build_scheduler(cfg, accounts, *, dry_run: bool = False) -> Scheduler:
         executor_factory=_executor_factory(scheduler, dry_run),
         history=history,
         dry_run=dry_run,
+        reservation_store=store,
     )
     return scheduler
 
@@ -155,6 +157,7 @@ async def run_once(cfg, accounts) -> int:
 
 async def run_daemon(cfg, accounts) -> int:
     scheduler = build_scheduler(cfg, accounts)
+    scheduler.wake_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     main_task = asyncio.current_task()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -198,11 +201,15 @@ def main(argv: list[str] | None = None) -> int:
         print("booker: no available accounts (no credentials); nothing to schedule")
         return 0
 
-    if args.dry_run:
-        return asyncio.run(run_dry_run(cfg, accounts))
-    if args.once:
-        return asyncio.run(run_once(cfg, accounts))
-    return asyncio.run(run_daemon(cfg, accounts))
+    try:
+        if args.dry_run:
+            return asyncio.run(run_dry_run(cfg, accounts))
+        if args.once:
+            return asyncio.run(run_once(cfg, accounts))
+        return asyncio.run(run_daemon(cfg, accounts))
+    except ReservationStoreError as exc:
+        print(f"booker: reservations file error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
