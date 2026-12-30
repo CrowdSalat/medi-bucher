@@ -53,6 +53,7 @@ class ScheduleInstance:
     has_layout: bool
     room_id: str | None = None
     room: str | None = None
+    trainer: str = ""
     available_places: int = 0
     max_participants: int = 0
     booking_info: BookingInfo = field(default_factory=BookingInfo)
@@ -77,6 +78,7 @@ def _parse_instance(raw: dict) -> ScheduleInstance:
         has_layout=bool(raw.get("hasLayout", False)),
         room_id=raw.get("roomId"),
         room=raw.get("room"),
+        trainer=raw.get("assignedTo") or "",
         available_places=int(raw.get("availablePlaces", 0)),
         max_participants=int(raw.get("maxParticipants", 0)),
         booking_info=BookingInfo(
@@ -97,7 +99,7 @@ def _parse_instance(raw: dict) -> ScheduleInstance:
 
 
 def _fetch_page(
-    client: httpx.Client,
+    get_page,
     facility_id: str,
     from_date: _dt.date,
     to_date: _dt.date,
@@ -109,11 +111,7 @@ def _fetch_page(
         "toDate": to_date.isoformat(),
     }
     try:
-        resp = client.get(
-            _SCHEDULE_URL,
-            params=params,
-            headers={"X-MWAPPS-CHANNELID": _CHANNEL_ID},
-        )
+        resp = get_page(params)
     except httpx.HTTPError as exc:
         raise ScheduleApiError("GET", _SCHEDULE_URL, 0, str(exc)) from exc
 
@@ -150,17 +148,29 @@ class ScheduleClient:
         facility_id: str,
         from_date: _dt.date,
         to_date: _dt.date,
+        auth: "AuthClient | None" = None,
     ) -> list[ScheduleInstance]:
+        """Fetch schedule instances. With `auth`, the request carries the
+        account's bearer token so participant/waiting-list fields are
+        personalized for that account; without it, the public view."""
         span = (to_date - from_date).days
         if span <= 0:
             return []
+
+        headers = {"X-MWAPPS-CHANNELID": _CHANNEL_ID}
+        if auth is None:
+            def get_page(params):
+                return self._client.get(_SCHEDULE_URL, params=params, headers=headers)
+        else:
+            def get_page(params):
+                return auth.call("GET", _SCHEDULE_URL, params=params, headers=headers)
 
         all_instances: list[ScheduleInstance] = []
         current = from_date
         while current <= to_date:
             chunk_end = min(current + _dt.timedelta(days=_MAX_SPAN_DAYS - 1), to_date)
             all_instances.extend(
-                _fetch_page(self._client, facility_id, current, chunk_end)
+                _fetch_page(get_page, facility_id, current, chunk_end)
             )
             current = chunk_end + _dt.timedelta(days=1)
         return all_instances

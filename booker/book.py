@@ -17,6 +17,7 @@ BOOK_HEADERS = {
 
 RESULT_BOOKED = "Booked"
 RESULT_ALREADY_BOOKED = "UserAlreadyBooked"
+RESULT_WAITLISTED = "UserAddedToWaitingList"
 RESULT_NOT_OPEN = "NotOpen"
 RESULT_FAILED = "Failed"
 RESULT_UNKNOWN = "UnknownResponse"
@@ -138,6 +139,8 @@ class BurstExecutor:
         result = body.get("result")
         if result in SUCCESS_RESULTS:
             return result
+        if result == RESULT_WAITLISTED:
+            return RESULT_WAITLISTED
         if result in FAIL_RESULTS:
             log.warning("booker: class %s: book result %s", class_id, result)
             return result
