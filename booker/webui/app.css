@@ -319,6 +319,14 @@ body {
 /* ---------- Footer ---------- */
 .site-footer { border-top: 1px solid var(--line-soft); color: var(--muted); font-size: .88rem; padding: 18px 0 28px; }
 
+/* ---------- Small screens: booking actions wrap below the text ---------- */
+@media (max-width: 520px) {
+  .booking-item { flex-wrap: wrap; }
+  .booking-body { flex: 1 1 200px; }
+  .booking-action { flex: 1 1 100%; align-items: flex-end; }
+  .booking-action .text-btn { white-space: normal; text-align: right; }
+}
+
 /* ---------- Desktop ---------- */
 @media (min-width: 760px) {
   .wrap { padding-inline: 24px; }
