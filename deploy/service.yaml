@@ -1,9 +1,8 @@
-# Cluster-internal access to the medi-bucher web UI for now
-# (`oc port-forward svc/medi-bucher 8080:8080 -n app-medi-bucher`).
-# A Route + oauth-proxy sidecar for direct browser access is a follow-up
-# (needs the MEDI_PROXY_SESSION_SECRET Infisical secret first) — a bare
-# Route to this port would let anyone who can reach the router arm
-# bookings, so none is shipped yet.
+# Points at the oauth-proxy sidecar (port 4180), NOT the app port: every
+# request through this Service is cluster-OAuth-authenticated first. The
+# Route (deploy/route.yaml) targets this Service's "proxy" port; for local
+# testing use `oc port-forward svc/medi-bucher 4180:4180 -n app-medi-bucher`
+# and open http://127.0.0.1:4180 (OAuth login applies there too).
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,6 +14,6 @@ spec:
   selector:
     app.kubernetes.io/name: medi-bucher
   ports:
-    - name: http
-      port: 8080
-      targetPort: http
+    - name: proxy
+      port: 4180
+      targetPort: proxy

@@ -35,13 +35,14 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+      serviceAccountName: medi-bucher
       containers:
         - name: medi-bucher
-          image: ghcr.io/crowdsalat/medi-bucher:sha-f77fa32
+          image: ghcr.io/crowdsalat/medi-bucher:sha-ca17eb6
           # Single-process web UI + booking daemon. The image ENTRYPOINT is
           # `python3 -m booker`, so override command to run the web module.
-          # Binds 0.0.0.0 inside the pod; access is via Service port-forward
-          # for now (no Route yet — oauth-proxy exposure is a follow-up).
+          # Binds 127.0.0.1 only: the oauth-proxy sidecar (same pod) is the
+          # sole network path in; identity arrives via its forwarded headers.
           command:
             - python3
             - -m
@@ -49,9 +50,17 @@ spec:
           args:
             - /etc/booker/config.yaml
             - --host
-            - "0.0.0.0"
+            - "127.0.0.1"
             - --port
             - "8080"
+          env:
+            # Cluster usernames with operator access to all MyWellness
+            # accounts (comma-separated, or "*" for any authenticated
+            # cluster user). Everyone else is scoped to the account
+            # matching their cluster username. Tighten from "*" once
+            # per-user accounts are in place.
+            - name: MEDI_UI_OPERATORS
+              value: "*"
           ports:
             - name: http
               containerPort: 8080
@@ -95,6 +104,32 @@ spec:
             # written, so it persists across restarts (prevents re-booking).
             - name: history
               mountPath: /app
+        # Cluster-OAuth gate (see ocp-gitops docs/oauth-proxy.md): redirects
+        # to the OCP login page, then forwards with identity headers to the
+        # app on localhost:8080. Session cookie secret comes from Infisical
+        # via deploy/externalsecret-proxy-session.yaml.
+        - name: oauth-proxy
+          image: quay.io/openshift/origin-oauth-proxy:4.16
+          args:
+            - --http-address=:4180
+            - --https-address=
+            - --provider=openshift
+            - --openshift-service-account=medi-bucher
+            - --upstream=http://localhost:8080
+            - --cookie-secret-file=/etc/proxy/secrets/session_secret
+            - --cookie-expire=720h
+          ports:
+            - name: proxy
+              containerPort: 4180
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: proxy-session-secret
+              mountPath: /etc/proxy/secrets
+              readOnly: true
       volumes:
         - name: config
           secret:
@@ -102,5 +137,8 @@ spec:
         - name: history
           persistentVolumeClaim:
             claimName: medi-bucher-history
+        - name: proxy-session-secret
+          secret:
+            secretName: medi-bucher-proxy-session
       # Public GHCR image: anonymous pull works, no imagePullSecrets needed. If the package
       # ever becomes private, add a Secret + imagePullSecrets entry — see deploy/README.md.

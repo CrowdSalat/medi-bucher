@@ -40,21 +40,34 @@ oc -n app-medi-bucher logs deploy/medi-bucher
 
 ## Web UI
 
-The pod runs a single process: booking daemon + web UI (`python3 -m booker.web`, port 8080).
-Bookings are armed in the UI and persisted in `reservations.json` on the PVC — the
-`targets:` config model is gone (a legacy key in `MEDI_CONFIG` is ignored).
+The pod runs a single process: booking daemon + web UI (`python3 -m booker.web`, binds
+127.0.0.1:8080 inside the pod). Bookings are armed in the UI and persisted in
+`reservations.json` on the PVC — the `targets:` config model is gone (a legacy key in
+`MEDI_CONFIG` is ignored).
 
-For now the UI is reachable only cluster-internally via port-forward:
+Access goes through an `oauth-proxy` sidecar (pattern: ocp-gitops
+`docs/oauth-proxy.md`): **https://medi-bucher.apps.ocp.jharings.de** redirects to the
+cluster login; the proxy forwards each request with the cluster username, and the app
+scopes accounts by identity — a user named like an account (e.g. cluster user `johanna`)
+sees only that account, while usernames in `MEDI_UI_OPERATORS` (deployment env, currently
+`"*"` = any authenticated cluster user) see all accounts. Tighten `MEDI_UI_OPERATORS` to
+explicit usernames once per-user accounts exist.
+
+**Prerequisite (one-time, before the pod can start):** create the Infisical secret
+`MEDI_PROXY_SESSION_SECRET` (project `ocp`, environment `prod`) with a random value,
+e.g. `openssl rand -base64 32`. It signs the proxy session cookie; until it exists the
+`medi-bucher-proxy-session` Secret cannot sync and the pod stays pending. Rotating it
+logs out all UI sessions. Cluster users are created via the cluster IdP as usual
+(e.g. an htpasswd user for Johanna) — the MyWellness password is *not* the UI login and
+stays only in `MEDI_CONFIG`.
+
+For local debugging without OAuth, port-forward straight to the app container port
+(proxy bypassed, backend runs in unrestricted local mode):
 
 ```bash
-oc -n app-medi-bucher port-forward svc/medi-bucher 8080:8080
+oc -n app-medi-bucher port-forward deploy/medi-bucher 8080:8080
 # then open http://127.0.0.1:8080 in your browser
 ```
-
-A public Route + OpenShift oauth-proxy sidecar (the pattern in ocp-gitops
-`docs/oauth-proxy.md`) is the follow-up; it needs a `MEDI_PROXY_SESSION_SECRET`
-value in Infisical first (`openssl rand -base64 32`). Do **not** expose a bare
-Route to the app port — anyone reaching it could arm/cancel bookings.
 
 ## The config lives in Infisical (never in git)
 

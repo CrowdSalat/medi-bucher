@@ -1,0 +1,20 @@
+# Edge-terminated HTTPS via the cluster router (wildcard cert automatic).
+# Traffic lands on the oauth-proxy sidecar (Service port "proxy"), never
+# directly on the app port — the app binds 127.0.0.1 inside the pod.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: medi-bucher
+  labels:
+    app.kubernetes.io/part-of: medi-bucher
+    app.kubernetes.io/name: medi-bucher
+spec:
+  host: medi-bucher.apps.ocp.jharings.de
+  to:
+    kind: Service
+    name: medi-bucher
+  port:
+    targetPort: proxy
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
