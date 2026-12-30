@@ -37,31 +37,48 @@ spec:
         runAsNonRoot: true
       containers:
         - name: medi-bucher
-          image: ghcr.io/crowdsalat/medi-bucher:sha-4b60d24
-          # args replace the image CMD → runs `python3 -m booker /etc/booker/config.yaml`.
+          image: ghcr.io/crowdsalat/medi-bucher:sha-f77fa32
+          # Single-process web UI + booking daemon. The image ENTRYPOINT is
+          # `python3 -m booker`, so override command to run the web module.
+          # Binds 0.0.0.0 inside the pod; access is via Service port-forward
+          # for now (no Route yet — oauth-proxy exposure is a follow-up).
+          command:
+            - python3
+            - -m
+            - booker.web
           args:
             - /etc/booker/config.yaml
-          # Probes: medi-bucher exposes no HTTP endpoint (no server), so HTTP probes are out.
-          # The daemon also self-heals degradation by logging, re-login and suspension per
-          # account — there is no external readiness signal to report. We therefore ship
-          # ONLY a liveness probe with `exec: ["true"]`, which merely detects a hard crash
-          # (kubelet restarts the pod if the process exits). No readiness/startup probe:
-          # a transiently-busy daemon is still serving its single purpose, and a readiness
-          # probe would turn scheduler stalls into endpoint churn for no consumer.
-          livenessProbe:
-            exec:
-              command:
-                - "true"
-            initialDelaySeconds: 30
-            periodSeconds: 60
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8080"
+          ports:
+            - name: http
+              containerPort: 8080
+          # Probes hit the local /api/status endpoint (in-memory state only,
+          # no external calls), so they detect a wedged process without
+          # coupling readiness to MyWellness availability.
+          readinessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
             timeoutSeconds: 5
-          # Modest footprint for a Python + httpx daemon doing one API call per target per
-          # discovery (every 6h) plus a short parallel burst at release time. 128Mi covers a
-          # couple of slow accounts comfortably; the limit just caps runaway memory use.
+          livenessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+          # Python + FastAPI + httpx daemon: one API call per account per
+          # discovery (every 6h), schedule fetches for the UI, and a short
+          # parallel burst at release time.
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
+              cpu: 100m
+              memory: 256Mi
             limits:
               cpu: 500m
               memory: 512Mi

@@ -38,6 +38,24 @@ oc -n app-medi-bucher rollout status deploy/medi-bucher
 oc -n app-medi-bucher logs deploy/medi-bucher
 ```
 
+## Web UI
+
+The pod runs a single process: booking daemon + web UI (`python3 -m booker.web`, port 8080).
+Bookings are armed in the UI and persisted in `reservations.json` on the PVC — the
+`targets:` config model is gone (a legacy key in `MEDI_CONFIG` is ignored).
+
+For now the UI is reachable only cluster-internally via port-forward:
+
+```bash
+oc -n app-medi-bucher port-forward svc/medi-bucher 8080:8080
+# then open http://127.0.0.1:8080 in your browser
+```
+
+A public Route + OpenShift oauth-proxy sidecar (the pattern in ocp-gitops
+`docs/oauth-proxy.md`) is the follow-up; it needs a `MEDI_PROXY_SESSION_SECRET`
+value in Infisical first (`openssl rand -base64 32`). Do **not** expose a bare
+Route to the app port — anyone reaching it could arm/cancel bookings.
+
 ## The config lives in Infisical (never in git)
 
 The daemon's config — accounts and credentials — is stored as a **single Infisical
