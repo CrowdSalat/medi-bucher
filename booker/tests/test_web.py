@@ -75,8 +75,8 @@ class WebApiTests(unittest.TestCase):
         self.fake_schedule = FakeSchedule([make_instance()])
         self.scheduler = Scheduler(
             facility_id="f",
-            account_names=["johanna"],
-            account_tz={"johanna": "Europe/Berlin"},
+            account_names=["johanna", "jan"],
+            account_tz={"johanna": "Europe/Berlin", "jan": "Europe/Berlin"},
             reservation_source=lambda: self.store.list(status="armed"),
             reservation_store=self.store,
             schedule_client_factory=lambda: self.fake_schedule,
@@ -94,9 +94,15 @@ class WebApiTests(unittest.TestCase):
                     name="johanna",
                     timezone="Europe/Berlin",
                     credentials=Credentials("u", "p"),
-                )
+                ),
+                Account(
+                    name="jan",
+                    timezone="Europe/Berlin",
+                    credentials=Credentials("u", "p"),
+                ),
             ],
             wake_event=self.wake,
+            operators={"jan"},
         )
         self.client = TestClient(build_app(self.state))
 
@@ -128,7 +134,8 @@ class WebApiTests(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 200)
         data = r.json()
-        self.assertEqual(data["accounts"], ["johanna"])
+        # No identity header (local mode): unrestricted, all accounts.
+        self.assertEqual(data["accounts"], ["johanna", "jan"])
         inst = data["instances"][0]
         self.assertEqual(inst["trainer"], "Steden Julian")
         self.assertEqual(inst["name"], "Body Pump")
@@ -202,6 +209,55 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(len(r.json()["reservations"]), 1)
         self.assertEqual(self.client.get("/api/reservations?account=nope").status_code, 400)
+
+    def test_mapped_user_scoped_to_own_account(self):
+        headers = {"X-Auth-Request-User": "johanna"}
+        r = self.client.get(
+            "/api/courses?from=2099-09-21&to=2099-09-21&account=johanna",
+            headers=headers,
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["accounts"], ["johanna"])
+        r = self.client.get(
+            "/api/courses?from=2099-09-21&to=2099-09-21&account=jan",
+            headers=headers,
+        )
+        self.assertEqual(r.status_code, 403)
+        status = self.client.get("/api/status", headers=headers).json()
+        self.assertEqual(status["identity"]["user"], "johanna")
+        self.assertFalse(status["identity"]["operator"])
+        self.assertEqual([a["name"] for a in status["accounts"]], ["johanna"])
+
+    def test_unmapped_user_forbidden(self):
+        headers = {"X-Auth-Request-User": "mallory"}
+        r = self.client.get(
+            "/api/courses?from=2099-09-21&to=2099-09-21&account=johanna",
+            headers=headers,
+        )
+        self.assertEqual(r.status_code, 403)
+        status = self.client.get("/api/status", headers=headers).json()
+        self.assertEqual(status["accounts"], [])
+
+    def test_operator_sees_all_accounts(self):
+        headers = {"X-Auth-Request-User": "jan"}
+        r = self.client.get(
+            "/api/courses?from=2099-09-21&to=2099-09-21&account=johanna",
+            headers=headers,
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["accounts"], ["johanna", "jan"])
+        status = self.client.get("/api/status", headers=headers).json()
+        self.assertTrue(status["identity"]["operator"])
+
+    def test_create_for_other_account_forbidden(self):
+        payload = self._oneoff_payload("2099-09-19T21:00:00+02:00")
+        payload["account"] = "jan"
+        r = self.client.post(
+            "/api/reservations",
+            json=payload,
+            headers={"X-Auth-Request-User": "johanna"},
+        )
+        self.assertEqual(r.status_code, 403)
 
     def test_frontend_served(self):
         r = self.client.get("/")

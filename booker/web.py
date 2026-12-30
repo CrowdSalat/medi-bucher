@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import contextlib
 import datetime as _dt
+import os
 import re
 import sys
 import time
@@ -35,10 +36,41 @@ class WebState:
     accounts: list[Account]
     wake_event: asyncio.Event | None = None
     cache: dict = field(default_factory=dict)
+    # Cluster usernames allowed to access every account (operator view).
+    # "*" means any authenticated cluster user. Parsed from the
+    # MEDI_UI_OPERATORS env var in main().
+    operators: set[str] = field(default_factory=set)
 
     @property
     def account_names(self) -> list[str]:
         return [a.name for a in self.accounts]
+
+
+def parse_operators(value: str | None) -> set[str]:
+    if not value:
+        return set()
+    return {part.strip().lower() for part in value.split(",") if part.strip()}
+
+
+_IDENTITY_HEADERS = (
+    "X-Forwarded-User",
+    "X-Auth-Request-Preferred-Username",
+    "X-Auth-Request-User",
+    "X-Auth-Request-Email",
+)
+
+
+def request_identity(request: Request) -> str | None:
+    """Cluster username forwarded by the oauth-proxy sidecar, if any.
+
+    None means the request bypassed the proxy (local/port-forward direct
+    to the app port) — unrestricted local mode, as before.
+    """
+    for header in _IDENTITY_HEADERS:
+        value = request.headers.get(header)
+        if value and value.strip():
+            return value.strip()
+    return None
 
 
 class ReservationCreate(BaseModel):
@@ -123,11 +155,42 @@ async def _book_now(state: WebState, account: str, instance_id: str, partition_d
 def build_app(state: WebState) -> FastAPI:
     app = FastAPI(title="medi-bucher")
 
-    def require_account(name: str) -> Account:
+    def allowed_accounts(identity: str | None) -> tuple[bool, list[str]]:
+        """(is_operator, allowed account names) for a cluster identity.
+
+        No identity (proxy bypassed, local port-forward) is unrestricted.
+        Otherwise the username maps to the account of the same name
+        (email local-part also matches), unless the user is an operator
+        (MEDI_UI_OPERATORS, "*" = any authenticated cluster user).
+        """
+        names = state.account_names
+        if identity is None:
+            return True, list(names)
+        uname = identity.strip().lower()
+        local = uname.split("@")[0]
+        ops = {o.lower() for o in state.operators}
+        if "*" in ops or uname in ops or local in ops:
+            return True, list(names)
+        mapped = [n for n in names if n.lower() in (uname, local)]
+        return False, mapped
+
+    def require_account(name: str, identity: str | None = None) -> Account:
         for account in state.accounts:
             if account.name == name:
+                _is_op, allowed = allowed_accounts(identity)
+                if name not in allowed:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"user {identity!r} cannot access account {name!r}",
+                    )
                 return account
         raise HTTPException(status_code=400, detail=f"unknown account {name!r}")
+
+    def default_account(identity: str | None) -> str | None:
+        is_op, allowed = allowed_accounts(identity)
+        if is_op or not allowed:
+            return None
+        return allowed[0]
 
     def set_wake() -> None:
         if state.wake_event is not None:
@@ -139,12 +202,16 @@ def build_app(state: WebState) -> FastAPI:
         return value.replace(tzinfo=ZoneInfo(account.timezone))
 
     @app.get("/api/status")
-    async def status():
+    async def status(request: Request):
+        identity = request_identity(request)
+        is_operator, allowed = allowed_accounts(identity)
         auth_all = {}
         if state.scheduler.auth_status is not None:
             auth_all = state.scheduler.auth_status.all()
         accounts = []
         for account in state.accounts:
+            if account.name not in allowed:
+                continue
             entry = auth_all.get(account.name) or {}
             accounts.append(
                 {
@@ -161,16 +228,24 @@ def build_app(state: WebState) -> FastAPI:
         last = state.scheduler.last_discovery_at
         return {
             "accounts": accounts,
+            "identity": {
+                "user": identity,
+                "operator": is_operator,
+                "accounts": allowed,
+            },
             "last_discovery_at": last.isoformat() if last else None,
             "next_burst_at": min(triggers).isoformat() if triggers else None,
         }
 
     @app.get("/api/courses")
     async def courses(
+        request: Request,
         from_date: str | None = Query(None, alias="from"),
         to: str | None = Query(None, alias="to"),
         account: str | None = None,
     ):
+        identity = request_identity(request)
+        _is_op, allowed = allowed_accounts(identity)
         today = _dt.date.today()
         try:
             start = _dt.date.fromisoformat(from_date) if from_date else today
@@ -184,7 +259,9 @@ def build_app(state: WebState) -> FastAPI:
             # a single-day request to a one-day window.
             end = start + _dt.timedelta(days=1)
         if account:
-            require_account(account)
+            require_account(account, identity)
+        else:
+            account = default_account(identity)
         cache_key = (account or "", start.isoformat(), end.isoformat())
         hit = state.cache.get(cache_key)
         if hit is not None and hit[0] > time.monotonic():
@@ -199,16 +276,19 @@ def build_app(state: WebState) -> FastAPI:
                 detail=f"schedule fetch failed: {type(exc).__name__}: {exc}",
             ) from exc
         payload = {
-            "accounts": state.account_names,
+            "accounts": allowed,
             "instances": [_serialize_instance(i) for i in instances],
         }
         state.cache[cache_key] = (time.monotonic() + _COURSES_CACHE_TTL_S, payload)
         return payload
 
     @app.get("/api/reservations")
-    async def list_reservations(account: str | None = None):
+    async def list_reservations(request: Request, account: str | None = None):
+        identity = request_identity(request)
         if account:
-            require_account(account)
+            require_account(account, identity)
+        else:
+            account = default_account(identity)
         return {
             "reservations": [
                 r.to_dict() for r in state.store.list(account=account)
@@ -217,16 +297,13 @@ def build_app(state: WebState) -> FastAPI:
 
     @app.post("/api/reservations", status_code=201)
     async def create_reservation(payload: ReservationCreate, request: Request):
-        account = require_account(payload.account)
+        identity = request_identity(request)
+        account = require_account(payload.account, identity)
         kind = payload.kind
         if kind not in ("one_off", "series"):
             raise HTTPException(status_code=422, detail="kind must be one_off or series")
         partition = _normalize_partition(payload.partition_date)
-        created_by = (
-            request.headers.get("X-Forwarded-User")
-            or payload.created_by
-            or "web"
-        )
+        created_by = identity or payload.created_by or "web"
         res = Reservation(
             kind=kind,
             account=payload.account,
@@ -289,7 +366,10 @@ def build_app(state: WebState) -> FastAPI:
         return res.to_dict()
 
     @app.post("/api/reservations/{reservation_id}/cancel")
-    async def cancel_reservation(reservation_id: str):
+    async def cancel_reservation(reservation_id: str, request: Request):
+        existing = state.store.get(reservation_id)
+        if existing is not None:
+            require_account(existing.account, request_identity(request))
         try:
             res = state.store.cancel(reservation_id)
         except ValueError as exc:
@@ -367,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         scheduler=scheduler,
         store=scheduler.reservation_store,
         accounts=accounts,
+        operators=parse_operators(os.environ.get("MEDI_UI_OPERATORS")),
     )
     try:
         asyncio.run(_serve(state, args.host, args.port))
